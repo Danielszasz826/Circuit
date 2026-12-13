@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Áramkörépítő</title>
+<meta name="claude:search" content="Magyar nyelvű áramkörépítő és szimulátor. Vezetéket, ellenállást, kondenzátort, tekercset, diódát, LED-et, izzót, kapcsolót, mérőműszereket és különböző áramforrásokat lehet rácsra rakni, az áram animálva folyik.">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;--bg:#e8eeec;--board:#f8fbfa;--ink:#10302b;--dot:#9bb5ae;--cu:#b4621f;--hi:#0d8a72;--cur:#e0a100;color-scheme:light;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#081a17;--board:#0e2a25;--ink:#e3f1ec;--dot:#35584f;--cu:#e59a55;--hi:#35c9a8;--cur:#ffd34d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#081a17;--board:#0e2a25;--ink:#e3f1ec;--dot:#35584f;--cu:#e59a55;--hi:#35c9a8;--cur:#ffd34d;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px 'Chakra Petch',system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:12px}
+h1{font-size:22px;margin:0 0 8px}
+.tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+button,select{font:inherit;color:var(--ink);background:var(--board);border:1px solid var(--dot);border-radius:6px;padding:7px 10px}
+button.on{background:var(--hi);border-color:var(--hi);color:var(--bg);box-shadow:0 0 12px var(--hi)}
+button{cursor:pointer}button:active{transform:scale(.95)}
+canvas{width:100%;display:block;background:radial-gradient(circle at 50% 35%,#14463c,#061a17);border:3px solid #b4621f;box-shadow:0 8px 24px #0006;border-radius:16px;touch-action:manipulation}
+#info{min-height:92px;padding:8px 0;line-height:1.5}
+#warn{color:var(--cu);font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Áramkörépítő</h1>
+<div class="tools" id="tools"></div>
+<canvas id="c" width="420" height="540" aria-label="Áramköri tábla"></canvas>
+<div class="tools" style="margin-top:8px"><button id="demo">Példa áramkör</button><button id="clr">Tábla törlése</button></div>
+<div id="info"></div>
+<div id="warn" role="status"></div>
+<details open><summary>Hibanapló</summary><ul id="log" style="max-height:160px;overflow:auto;padding-left:18px"></ul></details>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// név, alapérték, egység, választható értékek
+const T={wire:['Vezeték'],
+bat:['Elem / akku',4.5,'V',[1.5,3,4.5,9,12,24,48,400]],
+ac:['Váltóáram',9,'V',[3,9,24,48]],
+res:['Ellenállás',100,'Ω',[1,10,47,100,220,1000,10000]],
+cap:['Kondenzátor',1000,'µF',[10,100,1000,4700,10000]],
+coil:['Tekercs',1,'H',[0.1,1,10,50]],
+lamp:['Izzó',50,'Ω',[10,50,200]],
+led:['LED','piros','',['piros','zöld','kék','sárga','fehér']],btn:['Nyomógomb'],gate:['Logikai kapu','ÉS','',['ÉS','VAGY','NEM','NEM-ÉS','XOR']],dio:['Dióda'],
+sw:['Kapcsoló'],mot:['Motor',30,'Ω',[10,30,100]],
+chip:['Programozható chip','return true;'],board:['Alaplap rajzolás'],pot:['Potméter',500,'Ω',[1,50,100,500,1000,5000,10000]],ldr:['Fényérzékelő','félhomály','',['sötét','félhomály','világos']],blk:['Villogó'],hot:['Fűtőszál',20,'Ω',[10,20,50]],zen:['Zener 5,1V'],mag:['Elektromágnes',30,'Ω',[10,30,100]],fuse:['Biztosíték',1,'A',[0.1,0.5,1,5]],buz:['Csipogó',100,'Ω',[100,220]],sol:['Napelem'],gap:['Szikraköz'],am:['Árammérő'],vm:['Feszültségmérő'],
+pro:['Chip Pro',"s.x??=32;s.y??=32;s.n=(s.n||0)+1;if(s.n%2==0){s.x=(s.x+inp.x+64)%64;s.y=(s.y+inp.y+64)%64}px(s.x,s.y,inp.a?'red':inp.b?'cyan':'lime');"],disp:['Kijelző 64×64'],joy:['Joystick'],mem:['Memória'],
+draw:['Rajz chip','{}'],move:['Mozgatás'],kbd:['Billentyűzet'],chg:['Akkutöltő'],
+del:['Radír']};
+let S=60,COLS=7,ROWS=9,pcb=false,frame=0;const DT=.001,$=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+let parts=[],tool='wire',sel=null,time=0,H=[],hi=-1;
+function record(){const s=JSON.stringify(parts.map(p=>[p.k,p.a,p.b,p.v,p.f,p.open]));if(H[hi]?.s===s)return;H.splice(++hi);H.push({s,l:parts.map(p=>[p,p.a,p.b,p.v,p.f,p.open])});if(H.length>50){H.shift();hi--}}
+const node=(x,y)=>y*COLS+x;
+const make=(k,a,b,v)=>({k,a,b,v:v??T[k][1],f:false,open:false,i:0,u:0,ph:0,dead:false,on:false,ang:0,pw:0});
+
+function demo(){parts=[];const P=(k,x,y,X,Y,v)=>parts.push(make(k,node(x,y),node(X,Y),v));
+P('wire',1,2,2,2);P('sw',2,2,3,2);P('res',3,2,4,2,10);P('wire',4,2,5,2);
+for(let y=2;y<6;y++){if(y==3)P('bat',1,y,1,y+1,9);else P('wire',1,y,1,y+1);
+ if(y==3)P('lamp',5,y,5,y+1);else P('wire',5,y,5,y+1)}
+for(let x=1;x<5;x++)P('wire',x,6,x+1,6);
+parts.find(p=>p.k=='bat').f=true;sel=null;save();ui()}
+
+function save(){record();try{localStorage.setItem('akor'+(pcb?'_pcb':''),JSON.stringify(parts.map(p=>[p.k,p.a,p.b,p.v,p.f,p.open])))}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem('akor'+(pcb?'_pcb':'')));if(d){parts=d.map(([k,a,b,v,f,o])=>Object.assign(make(k,a,b,v),{f,open:o}));return true}}catch(e){}return false}
+
+// Csomóponti analízis: minden elem i = G·u + J alakú
+function model(p){
+ if(p.dead||p.slot)return[1e-9,0];
+ switch(p.k){
+ case'wire':case'am':return[100,0];
+ case'sw':return[p.open?1e-9:100,0];
+ case'gap':return[p.on?.05:1e-9,0];
+ case'ldr':return[{'sötét':1e-5,'félhomály':.002,'világos':.02}[p.v],0];
+ case'blk':return[time%1<.5?100:1e-9,0];
+ case'zen':return p.on?[.1,-(p.f?-1:1)*(p.on>0?.7:-5.1)*.1]:[1e-9,0];
+ case'fuse':return[100,0];
+ case'sol':return[.1,p.f?-.6:.6];
+ case'btn':return[p.down?100:1e-9,0];
+ case'chip':return[p.out?100:1e-9,0];
+ case'gate':return[.02,p.out?-.1:0];
+ case'bat':case'ac':{const e=(p.k=='ac'?p.v*Math.sin(2*Math.PI*time):p.v*Math.min(1,(p.q??1)*5))*(p.f?-1:1);return[2,2*e]}
+ case'cap':{const G=p.v*1e-6/DT;return[G,-G*p.u]}
+ case'coil':return[DT/p.v,p.i];
+ case'led':case'dio':{const s=p.f?-1:1,vf=p.k=='led'?2:.7;const G=p.k=='led'?.005:.1;return p.on?[G,-s*vf*G]:[1e-9,0]}
+ case'vm':return[1e-7,0];
+ case'draw':
+ case'kbd':case'chg':
+ case'pro':case'disp':case'joy':case'mem':return[.005,0];
+ default:return[1/p.v,0]}
+}
+function step(){
+ time+=DT;
+ const B=parts.find(q=>q.k=='bat'),ref=p=>B?(B.f?B.b:B.a):ends(p)[0];
+ const ends=p=>p.k=='gate'?[p.f?p.a:p.b,B?(B.f?B.b:B.a):(p.f?p.a:p.b)]:[p.a,p.b];
+ const ids=[...new Set(parts.flatMap(p=>[p.a,p.b,...ends(p),...pins(p)]))],n=ids.length,at=new Map(ids.map((v,i)=>[v,i]));
+ let V;
+ for(let it=0;it<20;it++){
+  const M=ids.map((_,i)=>{const r=new Float64Array(n+1);r[i]=1e-8;return r});
+  for(const p of parts){const[G,J]=model(p),[a,b]=ends(p).map(v=>at.get(v));
+   M[a][a]+=G;M[b][b]+=G;M[a][b]-=G;M[b][a]-=G;M[a][n]-=J;M[b][n]+=J}
+  for(let c=0;c<n;c++)for(let r=c+1;r<n;r++){const f=M[r][c]/M[c][c];if(f)for(let k=c;k<=n;k++)M[r][k]-=f*M[c][k]}
+  V=new Float64Array(n);
+  for(let r=n-1;r>=0;r--){let s=M[r][n];for(let k=r+1;k<n;k++)s-=M[r][k]*V[k];V[r]=s/M[r][r]}
+  let changed=false;
+  for(const p of parts)if(p.k=='zen'){const u=(V[at.get(p.a)]-V[at.get(p.b)])*(p.f?-1:1),on=u>.7?1:u<-5.1?-1:0;if(on!==(p.on||0)){p.on=on;changed=true}}
+  for(const p of parts)if(p.k=='led'||p.k=='dio'){
+   const u=(V[at.get(p.a)]-V[at.get(p.b)])*(p.f?-1:1),on=u>(p.k=='led'?2:.7);
+   if(on!=p.on){p.on=on;changed=true}}
+  if(!changed)break;
+ }
+ for(const p of parts)if(p.k=='gap'){const u=Math.abs(V[at.get(p.a)]-V[at.get(p.b)]);p.on=p.on?u*.05>.05:u>20}
+ for(const p of parts){const[G,J]=model(p),[e0,e1]=ends(p),u=V[at.get(e0)]-V[at.get(e1)];
+  p.i=G*u+J;p.u=u;
+  if(p.k=='bat'){const was=p.q??1;p.q=Math.max(0,Math.min(1,was-p.i*(p.f?-1:1)*DT/10));if(was>0&&!p.q)log('Lemerült az akkumulátor')}
+  if(p.k=='chip'){const on=Math.abs(u)>.5||Math.abs(p.i)>.001;p.out=run(p,on,on)}
+  if(p.k=='gate'){if(!p.f)p.i=-p.i;const h=pins(p).map(v=>B&&V[at.get(v)]-V[at.get(ref(p))]>2.5),x=!!h[0],y=!!h[1];p.out={'ÉS':x&&y,'VAGY':x||y,'NEM':!x,'NEM-ÉS':!(x&&y),'XOR':x!=y}[p.v]}
+  p.pw+=(Math.abs(u*p.i)-p.pw)*.01;
+  if(p.k=='led'&&Math.abs(p.i)>.06)p.dead=true;
+  if((p.k=='fuse'&&Math.abs(p.i)>p.v)||(p.k=='lamp'&&p.pw>12)||(p.k=='res'&&p.pw>15)||(p.k=='cap'&&Math.abs(u)>25))p.dead=true}
+}
+
+function pins(p){
+ if(p.k!='gate')return[];
+ const s=p.f?p.b:p.a;if(p.v=='NEM')return[s];
+ if(Math.abs(p.b-p.a)==1)return[s-COLS,s+COLS].filter(n=>n>=0&&n<COLS*ROWS);
+ return[s-1,s+1].filter(n=>n>=0&&(n/COLS|0)==(s/COLS|0))}
+const LC={piros:'#ff3b4e','zöld':'#35e06a','kék':'#3d8bff','sárga':'#ffd21f','fehér':'#f4f8ff'};
+function box(x,y,w,h,r,c){const G=g.createLinearGradient(0,y,0,y+h);G.addColorStop(0,'#ffffff99');G.addColorStop(.35,'#ffffff00');G.addColorStop(1,'#00000077');g.beginPath();g.roundRect(x,y,w,h,r);g.fillStyle=c;g.fill();g.fillStyle=G;g.fill()}
+function dot(x,y,r,c){g.beginPath();g.arc(x,y,r,0,7);g.fillStyle=c;g.fill()}
+function halo(a,c,r){if(a<.02)return;g.save();g.globalAlpha=Math.min(1,a);const G=g.createRadialGradient(0,0,2,0,0,r);G.addColorStop(0,c);G.addColorStop(1,c+'00');dot(0,0,r,G);g.restore()}
+const xy=n=>[S/2+n%COLS*S,S/2+(n/COLS|0)*S];
+const fmt=(v,u)=>{const a=Math.abs(v);return a<1e-4?'0 '+u:a<1?(v*1000).toFixed(a<.01?1:0)+' m'+u:v.toFixed(2)+' '+u};
+let fx=[],shake=0;
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const mid=p=>{const[x,y]=xy(p.a),[X,Y]=xy(p.b);return[(x+X)/2,(y+Y)/2]};
+function burst(x,y,n,v){for(let i=0;i<n;i++){const a=Math.random()*7,s=Math.random()*v;fx.push({x,y,dx:Math.cos(a)*s,dy:Math.sin(a)*s,t:1,c:['#fff','#ffe066','#ff8a1f','#e8321f'][i%4]})}}
+function boom(p){navigator.vibrate?.([80,40,160]);const[x,y]=mid(p);burst(x,y,70,7);fx.push({x,y,ring:1,t:1});if(!calm)shake=12}
+function bolt(x,y,X,Y){for(const[w,c]of[[6,'#5ab4ff66'],[2,'#fff']]){g.lineWidth=w;g.strokeStyle=c;g.beginPath();g.moveTo(x,y);for(let i=1;i<6;i++)g.lineTo(x+(X-x)*i/6+Math.random()*14-7,y+(Y-y)*i/6+Math.random()*14-7);g.lineTo(X,Y);g.stroke()}}
+function effects(){
+ for(const p of parts){const[x,y]=xy(p.a),[X,Y]=xy(p.b);
+  if(p.k=='gap'&&p.on){bolt(x+(X-x)*.35,y+(Y-y)*.35,x+(X-x)*.65,y+(Y-y)*.65);if(Math.random()<.3)burst(...mid(p),2,3)}
+  if(p.heat>.5&&Math.random()<p.heat*.3)burst(...mid(p),1,2)}
+ for(const f of fx){f.t-=f.ring?.06:.03;g.globalAlpha=Math.max(0,f.t);
+  if(f.ring){g.lineWidth=8*f.t;g.strokeStyle='#ffd27a';g.beginPath();g.arc(f.x,f.y,(1-f.t)*90,0,7);g.stroke()}
+  else{f.x+=f.dx;f.y+=f.dy;f.dy+=.15;g.fillStyle=f.c;g.fillRect(f.x-2,f.y-2,4,4)}}
+ g.globalAlpha=1;fx=fx.filter(f=>f.t>0)
+}
+function draw(){
+ const cs=getComputedStyle(document.documentElement),C=k=>cs.getPropertyValue('--'+k);
+ const ink='#eafff8',cu='#e8964a',hi='#4dffd2',cur='#ffe45c';
+ g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,420,540);g.lineCap='round';g.lineJoin='round';
+ if(shake>.5){g.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.9}
+ for(const n of tiles){const[x,y]=xy(n);g.fillStyle='#1f8a5a';g.fillRect(x-S/2,y-S/2,S,S)}
+ g.fillStyle='#4f8a7c';
+ for(let i=0;i<COLS*ROWS;i++){const[x,y]=xy(i);g.beginPath();g.arc(x,y,3,0,7);g.fill()}
+ const L=(...q)=>{g.beginPath();g.moveTo(q[0],q[1]);for(let i=2;i<q.length;i+=2)g.lineTo(q[i],q[i+1]);g.stroke()};
+ const O=(x,y,r)=>{g.beginPath();g.arc(x,y,r,0,7);g.stroke()};
+ for(const p of parts){
+  const[x,y]=xy(p.a),[X,Y]=xy(p.b);
+  g.save();g.translate((x+X)/2,(y+Y)/2);g.rotate(Math.atan2(Y-y,X-x));g.scale(S/60,S/60);g.globalAlpha=p.slot?.3:1;
+  g.lineWidth=4;g.strokeStyle=p==sel?hi:cu;
+  const h=p.dead?0:p.heat||0;
+  if(h>.05){g.strokeStyle=`rgb(255,${90+h*165|0},${h>.7?(h-.7)*800|0:30})`;g.shadowColor='#ff7a1a';g.shadowBlur=30*h;g.lineWidth=4+3*h}
+  if(p.k=='wire'){if(p.dead){L(-30,0,-9,3);L(9,-3,30,0)}else L(-30,0,30,0)}else{if(p.k!='gate'||p.v=='NEM')L(-30,0,-13,0);L(13,0,30,0)}
+  g.strokeStyle=p==sel?hi:p.dead?'#c33':ink;
+  const k=p.k,glow=(a,col)=>{if(a>.01){g.save();g.globalAlpha=Math.min(1,a);g.fillStyle=col;g.beginPath();g.arc(0,0,19,0,7);g.fill();g.restore()}};
+  p.an=(p.an||0)+((p.open?1:0)-(p.an||0))*.2;p.pop=Math.min(1,(p.pop||0)+.08);
+  const z=1+Math.sin(p.pop*Math.PI)*.25;g.scale(z,z);
+  if(k=='res'){box(-17,-8,34,16,7,'#d9b98a');const e=Math.floor(Math.log10(p.v))-1,d=Math.round(p.v/10**e),C=['#111','#7a4019','#d22','#f80','#fd0','#2a4','#26d','#83c','#888','#fff'];[d/10|0,d%10,e,-1].forEach((n,i)=>{g.fillStyle=C[n]||'#c9a227';g.fillRect(-11+i*6,-8,3,16)})}
+  if(k=='gap'){box(-14,-4,9,8,3,'#aab');box(5,-4,9,8,3,'#aab')}
+  if(k=='bat'){g.save();if(p.f)g.scale(-1,1);box(-22,-11,42,22,4,'#2b3440');box(2,-11,18,22,3,'#e8892b');box(20,-5,4,10,1,'#ccd');g.fillStyle='#fff';g.fillText('+',12,4);g.fillText('−',-13,4);g.fillStyle='#111';g.fillRect(-20,13,40,5);const q=p.q??1;g.fillStyle=q>.5?'#3f6':q>.2?'#fd0':'#f44';g.fillRect(-20,13,40*q,5);g.restore()}
+  if(k=='cap'){box(-14,-13,28,26,6,p.dead?'#333':'#27447a');g.fillStyle='#cdd';g.fillRect(6,-13,5,26);halo(Math.abs(p.u)/60,'#66ccff',26)}
+  if(k=='ac'){O(0,0,13);L(-8,0,-4,-6,0,0,4,6,8,0)}
+  if(k=='coil')for(const c of[-9,0,9]){g.beginPath();g.arc(c,0,4.5,Math.PI,0);g.stroke()}
+  if(k=='lamp'){const a=p.dead?0:Math.sqrt(p.pw);halo(a,'#ffd75e',48);box(-17,-7,10,14,2,'#b8bcc4');dot(4,0,15,p.dead?'#333c':'#cfefff33');g.lineWidth=1.5;O(4,0,15);g.strokeStyle=a>.05?'#fff3b0':'#999';L(-7,-5,3,-5,6,-1,2,2,6,5,-7,5);dot(8,-7,3,'#fff9')}
+  if(k=='led'){const c=LC[p.v],a=p.dead||Math.abs(p.i)<5e-4?0:.5+Math.abs(p.i)*30;halo(a,c,40);if(p.f)g.scale(-1,1);g.beginPath();g.arc(2,0,12,-1.57,1.57);g.lineTo(-10,12);g.lineTo(-10,-12);g.closePath();g.fillStyle=p.dead?'#444':c;g.globalAlpha=a>.05?1:.6;g.fill();g.globalAlpha=1;box(-13,-13,5,26,2,p.dead?'#333':c);dot(5,-5,3,'#fffb')}
+  if(k=='dio'){if(p.f)g.scale(-1,1);box(-14,-8,28,16,4,'#222');g.fillStyle='#ddd';g.fillRect(6,-8,4,16)}
+  if(k=='sw'){box(-17,-9,34,18,5,'#59636e');g.lineWidth=5;g.strokeStyle='#eee';const t=-2.2+p.an*1.3;L(0,0,Math.cos(t)*19,Math.sin(t)*19);dot(Math.cos(t)*19,Math.sin(t)*19,5,p.open?'#e44':'#3d6');dot(0,0,4,'#222')}
+  if(k=='fuse'){box(-16,-8,32,16,6,'#bfe6ff55');box(-18,-9,7,18,2,'#bbc');box(11,-9,7,18,2,'#bbc');g.strokeStyle=p.dead?'#444':'#eee';g.lineWidth=2;p.dead?(L(-11,0,-4,4),L(4,-4,11,0)):L(-11,0,11,0)}
+  if(k=='buz'){box(-15,-15,30,30,15,'#222');dot(0,0,4,'#000');if(Math.abs(p.i)>.02&&!p.dead){g.strokeStyle=cur;g.lineWidth=2;for(const r of[19,25]){g.beginPath();g.arc(0,0,r,-2.2,-.9);g.stroke()}}}
+  if(k=='sol'){box(-18,-15,36,30,3,'#1c3f8f');g.strokeStyle='#9bd';g.lineWidth=1;L(-6,-15,-6,15);L(6,-15,6,15);L(-18,0,18,0);g.fillStyle='#fff';g.fillText(p.f?'−  +':'+  −',0,-20)}
+  if(k=='chip'){for(const n of pins(p)){const s=(Math.abs(p.b-p.a)==1?1:-1)*Math.sign(n-(p.f?p.b:p.a));L(-30,s*60,-30,s*8,-18,s*8)}box(-20,-19,40,38,4,'#146b4a');box(-12,-11,24,22,2,'#111');g.fillStyle='#fff';g.fillText('CHIP',0,1);dot(15,-14,3,p.out?'#3f6':'#555')}
+  if(k=='pot'){box(-15,-15,30,30,15,'#2457c5');g.strokeStyle='#fff';const t=Math.log10(p.v)*1.2-2.4;L(0,0,Math.sin(t)*12,-Math.cos(t)*12)}
+  if(k=='ldr'){box(-13,-13,26,26,13,'#e8d9a0');g.strokeStyle='#b4461f';g.lineWidth=2;L(-8,-6,8,-6,-8,0,8,0,-8,6,8,6)}
+  if(k=='blk'){box(-15,-12,30,24,4,'#5b3a8c');dot(0,0,6,time%1<.5?cur:'#333')}
+  if(k=='hot'){const a=Math.min(1,p.pw/5);halo(a,'#ff5a1a',34);g.strokeStyle=a>.1?'#ff8a3a':'#aaa';L(-13,0,-9,-9,-4,9,1,-9,6,9,10,-9,13,0)}
+  if(k=='zen'){if(p.f)g.scale(-1,1);box(-14,-8,28,16,4,'#c2562b');g.fillStyle='#111';g.fillRect(6,-8,4,16)}
+  if(k=='mag'){box(-16,-5,32,10,2,'#888');g.strokeStyle='#e8964a';for(let i=-10;i<=10;i+=5)L(i-2,-10,i+2,10);if(Math.abs(p.i)>.02){g.strokeStyle='#7cc8ff';g.lineWidth=1.5;for(const r of[18,24]){g.beginPath();g.ellipse(0,0,r,r*.8,0,0,7);g.stroke()}}}
+  if(k=='pro'){box(-20,-19,40,38,4,'#5b21b6');box(-12,-11,24,22,2,'#111');g.fillStyle='#fff';g.fillText('PRO',0,1)}
+  if(k=='disp'){box(-20,-20,40,40,3,'#111');for(let i=-12;i<=12;i+=8)for(let j=-12;j<=12;j+=8)dot(i,j,2,Math.abs(p.u)>.5?'#3f6':'#333')}
+  if(k=='joy'){box(-18,-18,36,36,6,'#333b45');dot(0,0,12,'#111');dot(-2,-3,7,'#666')}
+  if(k=='draw'){box(-20,-19,40,38,4,'#be185d');box(-12,-11,24,22,2,'#111');g.fillStyle='#fff';g.fillText('RAJZ',0,1)}
+  if(k=='mem'){box(-16,-12,32,24,3,'#0e7490');g.fillStyle='#fff';g.fillText('MEM',0,1)}
+  if(k=='kbd'){box(-20,-13,40,26,3,'#222');for(let i=-15;i<=15;i+=6)for(let j=-7;j<=3;j+=5)dot(i,j,2,'#ddd');box(-9,7,18,3,1,'#ddd')}
+  if(k=='chg'){g.strokeStyle=cu;L(-60,0,-52,0);L(52,0,60,0);box(-55,-22,110,44,7,'#444c58');for(const n of[1,2]){const x=n==1?-48:4,b=parts.find(b=>b.slot==n);box(x,-13,44,26,4,'#111');if(b){box(x+3,-9,36,18,3,'#e8892b');g.fillStyle='#111';g.fillText(Math.floor((b.q??1)*100)+'%',x+21,1)}}dot(0,-18,3,Math.abs(p.u)>.5?'#3f6':'#f44')}
+  if(k=='btn'){box(-16,-16,32,32,6,'#333b45');dot(0,0,p.down?9:12,p.down?'#a51f2b':'#ff4757');dot(-3,-4,p.down?2:4,'#fff8')}
+  if(k=='mot'){box(-16,-16,32,32,16,'#9aa4ae');g.rotate(p.ang);for(let i=0;i<3;i++){g.rotate(2.09);g.beginPath();g.ellipse(0,-10,5,10,.4,0,7);g.fillStyle='#4dc3ffdd';g.fill()}dot(0,0,4,'#222')}
+  if(k=='gate'){const q=pins(p);if(p.f)g.scale(-1,1);if(p.v!='NEM')for(const n of q){const s=Math.abs(p.b-p.a)==1?Math.sign(n-(p.f?p.b:p.a)):-Math.sign(n-(p.f?p.b:p.a));L(-30,s*60,-30,s*8,-16,s*8)}box(-18,-15,36,30,3,'#1b1d22');g.fillStyle='#fff';g.font='600 10px sans-serif';g.textAlign='center';g.fillText(p.v,0,3);dot(12,-9,3,p.out?'#3f6':'#555')}
+  if(k=='am'||k=='vm'){O(0,0,13)}
+  g.restore();g.shadowBlur=0;
+  const mx=(x+X)/2,my=(y+Y)/2;g.fillStyle=ink;g.textAlign='center';g.textBaseline='middle';g.font='600 12px Chakra Petch,sans-serif';
+  if(k=='am'||k=='vm'){g.fillText(k=='am'?'A':'V',mx,my);g.fillText(k=='am'?fmt(Math.abs(p.i),'A'):fmt(Math.abs(p.u),'V'),mx,my-22)}
+  else if(T[k][2])g.fillText(p.v+T[k][2],mx+(y==Y?0:28),my+(y==Y?22:0));
+  if(isChip(p)){g.fillStyle=ink;g.fillText('#'+(parts.filter(isChip).indexOf(p)+1),mx,my-S*.45)}
+  if(Math.abs(p.i)>1e-4){g.fillStyle=cur;for(let d=0;d<3;d++){const t=(d/3+p.ph)%1;g.beginPath();g.arc(x+(X-x)*t,y+(Y-y)*t,3,0,7);g.fill()}}
+ }
+}
+function loop(){
+ if(parts.length)for(let i=0;i<16;i++)step();
+ let short=false,dead=false;
+ for(const p of parts){
+  p.ph=(p.ph+Math.sign(p.i)*Math.min(.03,Math.sqrt(Math.abs(p.i))*.025)+1)%1;
+  if(p.k=='mot')p.ang+=p.i*p.v*.03;
+  if(p.k=='wire'){const a=Math.abs(p.i);p.heat=Math.max(0,Math.min(1,(p.heat||0)+(a>2.5?Math.min(.02,a*.0012):-.02)));if(p.heat>=1)p.dead=true}
+  if(p.dead&&!p.boomed){p.boomed=true;p.heat=0;boom(p);log('Tönkrement: '+T[p.k][0]+' (túl nagy feszültség vagy áram)')}
+  if((p.k=='bat'||p.k=='ac')&&Math.abs(p.i)>2.5)short=true;
+  if(p.dead)dead=true}
+ const rev=parts.some(p=>p.k=='led'&&!p.dead&&p.u*(p.f?-1:1)<-1);
+ const w=rev&&!short&&!dead?'Egy LED fordítva van bekötve. Koppints rá, majd: Megfordít.':short?'Rövidzár vagy túl nagy áram! Tegyél be ellenállást.':dead?'Kiégett egy alkatrész. Koppints rá, és cseréld ki.':'';
+ if($('warn').textContent!=w){$('warn').textContent=w;if(w){log(w);navigator.vibrate?.(120)}}
+ if(sel&&$('live'))$('live').textContent=`Feszültség: ${fmt(Math.abs(sel.u),'V')}, áram: ${fmt(Math.abs(sel.i),'A')}`+(sel.k=='bat'?`, töltöttség: ${Math.round((sel.q??1)*100)}%`:'');
+ if(vol)vol.gain.value=parts.some(p=>p.k=='buz'&&!p.dead&&Math.abs(p.i)>.02)?.04:0;
+ draw();effects();if(on3)view3();if(++frame%2==0){game();extra()}requestAnimationFrame(loop)
+}
+function ui(){
+ {const k=sel?sel.k:tool;if($('tip'))$('tip').textContent=T[k][0]+(desc(k)?' – '+desc(k):'')}
+ document.querySelectorAll('[data-k]').forEach(b=>b.classList.toggle('on',b.dataset.k==tool));
+ const I=$('info');
+ if(!sel){I.textContent=desc(tool)?T[tool][0]+': '+desc(tool):tool=='del'?'Koppints arra, amit törölni akarsz.':'Válassz alkatrészt, majd koppints két szomszédos pont közé. Meglévő alkatrészre koppintva beállíthatod; a kapcsoló így nyílik és zár.';return}
+ const t=T[sel.k];
+ I.innerHTML=`<b>${t[0]}</b> ${t[3]?`<select id="val" aria-label="Érték">${t[3].map(v=>`<option value="${v}" ${v==sel.v?'selected':''}>${v} ${t[2]}</option>`).join('')}</select>`:''} ${['bat','led','dio','gate','sol','zen'].includes(sel.k)?'<button id="flip">Megfordít</button>':''} <button id="rm">${sel.dead?'Kidob':'Töröl'}</button><div id="live"></div>`;
+ if($('val'))$('val').onchange=e=>{sel.v=isNaN(+e.target.value)?e.target.value:+e.target.value;sel.dead=sel.boomed=false;sel.pw=sel.u=0;save()};
+ if($('flip'))$('flip').onclick=()=>{sel.f=!sel.f;save()};
+ if(sel.k=='chip'||sel.k=='pro'){const c=sel,d=document.createElement('div');d.innerHTML='<textarea id="ask" rows="2" placeholder="Írd le, mit csináljon (pl. villogjon, ha a gombot nyomom)"></textarea><button id="ai">AI programozza</button><textarea id="code" rows="4" aria-label="Chip kódja"></textarea><button id="ok">Kód alkalmazása</button>';I.append(d);$('code').value=c.v;
+  const list=PRE[c.k],m=document.createElement('select');m.setAttribute('aria-label','Kész program');m.innerHTML='<option value="">Kész program választása (offline)…</option>'+Object.keys(list).map(n=>'<option>'+n+'</option>').join('');m.onchange=()=>{if(!m.value)return;const f=String(list[m.value]);c.v=f.slice(f.indexOf('{')+1,f.lastIndexOf('}'));c.s={};save();$('code').value=c.v;log('Program betöltve: '+m.value)};d.prepend(m);
+  if(!window.claude){$('ask').hidden=$('ai').hidden=true}
+  $('ok').onclick=()=>{c.v=$('code').value;c.s={};save()};
+  $('ai').onclick=async e=>{const b=e.target,q=$('ask').value;if(!q)return;b.disabled=true;b.textContent='Gondolkodik…';try{const ai=await window.claude?.use('sample');if(!ai)throw{message:'az AI itt nem elérhető'};const r=await ai(c.k=='pro'?'Write ONLY the body of a JavaScript function f(px,inp,t,s), no markdown. Called 30 times per second for a 64x64 display that is cleared before each call. px(x,y,cssColor) sets a pixel. inp.x, inp.y: joystick -1,0,1 (y down is 1). inp.a, inp.b: buttons. inp.key: key pressed this call (a character, Backspace, Enter, or empty), inp.text: all typed text. t: seconds. s: persistent JSON-serializable state, keep ALL game state there. Only small bounded loops. Request (Hungarian): '+q:'Write ONLY the body of a JavaScript function f(a,b,t,s) that returns a boolean. The chip is a two-leg electronic switch in series with a load (LED, lamp, motor, buzzer): true lets current through, false cuts it. a: true when power is present (b is the same). t: seconds. s: persistent object. Called every millisecond of simulation. No loops, no DOM, no markdown. Request (Hungarian): '+q);if(r.truncated)throw{message:'a kód túl hosszú lett, kérj egyszerűbbet'};const code=r.text.replace(/```\w*/g,'').trim();Function('px','inp','t','s',code);c.v=code;c.s={};save();if($('code'))$('code').value=c.v;log('Chip programozva')}catch(x){log('AI hiba: '+x.message);$('warn').textContent='AI hiba: '+x.message}b.disabled=false;b.textContent='AI programozza'}}
+ if(sel.k=='bat'){const c=sel,b=document.createElement('button');b.textContent='Feltöltés';b.onclick=()=>{c.q=1;log('Akkumulátor feltöltve')};$('rm').before(b)}
+ const ds=document.createElement('div');ds.textContent=desc(sel.k)||'';I.append(ds);
+ $('rm').onclick=()=>{parts=parts.filter(p=>p!=sel);sel=null;save();ui()};
+}
+for(const[name,keys]of[['Alap','wire move del board'],['Áramforrások','bat ac sol'],['Alkatrészek','res pot cap coil dio zen ldr fuse'],['Fény, hang, mozgás','lamp led hot buz mot mag gap'],['Kapcsolók és vezérlés','sw btn blk gate chip'],['Mérőműszerek','am vm'],['Számítógép modulok','pro disp joy mem btn kbd draw'],['Töltés','chg']]){
+ const d=document.createElement('details');d.open=name=='Alap';d.style.width='100%';d.innerHTML='<summary style="cursor:pointer;padding:4px 0;font-weight:600">'+name+'</summary><div class="tools"></div>';$('tools').append(d);
+ for(const k of keys.split(' ')){const b=document.createElement('button');b.textContent=T[k][0];b.dataset.k=k;b.onclick=()=>{tool=k;sel=null;ui()};d.lastChild.append(b)}}
+function log(m){const li=document.createElement('li');li.textContent=new Date().toLocaleTimeString('hu-HU')+' – '+m;$('log').prepend(li);while($('log').children.length>30)$('log').lastChild.remove()}
+addEventListener('error',e=>log('Programhiba: '+e.message+' (sor: '+e.lineno+')'));
+let vol;
+addEventListener('pointerup',()=>{if(vol)return;try{const a=new AudioContext(),o=a.createOscillator();vol=a.createGain();vol.gain.value=0;o.type='square';o.frequency.value=880;o.connect(vol).connect(a.destination);o.start()}catch(e){log('A hang nem elérhető.')}});
+const up=()=>parts.forEach(p=>p.down=false);
+addEventListener('pointerup',up);addEventListener('pointercancel',up);
+cv.style.userSelect=cv.style.webkitUserSelect=cv.style.webkitTouchCallout='none';
+cv.oncontextmenu=e=>e.preventDefault();
+cv.onpointerdown=cv.onclick=e=>{
+ const r=cv.getBoundingClientRect(),px=(e.clientX-r.left)*420/r.width,py=(e.clientY-r.top)*540/r.height;
+ let best,bd=S*.47;
+ for(let n=0;n<COLS*ROWS;n++)for(const[m,ok]of[[n+1,n%COLS<COLS-1],[n+COLS,n+COLS<COLS*ROWS]])if(ok){
+  const[x,y]=xy(n),[X,Y]=xy(m),d=Math.hypot(px-(x+X)/2,py-(y+Y)/2);if(d<bd){bd=d;best=[n,m]}}
+ if(!best)return;
+ let p=at(best);
+ if(e.type=='pointerdown'){if(p&&p.k=='btn'&&tool!='del')p.down=true;return}
+ if(tool=='del'){parts=parts.filter(q=>q!=p);sel=null}
+ else if(p){sel=p;if(p.k=='sw'){if(Math.abs(p.i)>.02||p.open)burst(...mid(p),14,3);p.open=!p.open}}
+ else{const q=fit(tool,best);if(q)parts.push(make(tool,...q));else log('Itt nincs elég hely.');sel=null}
+ save();ui()
+};
+$('demo').onclick=demo;
+$('clr').onclick=()=>{parts=[];sel=null;save();ui()};
+function run(p,a,b){try{if(p.src!==p.v){p.src=p.v;p.s={};p.fn=Function('a','b','t','s',p.v)}return!!p.fn(a,b,time,p.s)}catch(e){if(p.err!==p.v){p.err=p.v;log('Chip kódhiba: '+e.message)}return false}}
+let tiles=new Set(),paint=null,on3=false,R,scene,cam,grp,sig,th=0,ph=.8,dist=11,last;
+try{tiles=new Set(JSON.parse(localStorage.getItem('akor_b'))||[])}catch(e){}
+function tile(e){const r=cv.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)*420/r.width/S),y=Math.floor((e.clientY-r.top)*540/r.height/S);if(x<0||y<0||x>=COLS||y>=ROWS)return;const n=node(x,y);if(paint===null)paint=!tiles.has(n);paint?tiles.add(n):tiles.delete(n);try{localStorage.setItem('akor_b'+(pcb?'_pcb':''),JSON.stringify([...tiles]))}catch(x){}}
+const down=cv.onpointerdown,click=cv.onclick;
+cv.onpointerdown=e=>{if(tool!='board')return down(e);paint=null;tile(e)};
+cv.onclick=e=>{if(tool=='board')return;const n=parts.length;click(e);if(tool=='del'&&n==parts.length){paint=false;tile(e)}};
+cv.onpointermove=e=>{if((tool=='board'||tool=='del')&&e.buttons){if(tool=='del')paint=false;tile(e)}};
+$('tools').addEventListener('click',()=>cv.style.touchAction=tool=='board'||tool=='del'?'none':'manipulation');
+$('clr').addEventListener('click',()=>{tiles.clear();try{localStorage.removeItem('akor_b')}catch(e){}});
+const b3=document.createElement('button'),c3=document.createElement('canvas');b3.textContent='3D nézet';c3.style.display='none';c3.style.touchAction='none';cv.before(b3,c3);
+b3.onclick=()=>{if(!window.THREE)return log('A 3D nem töltődött be.');try{if(!R){R=new THREE.WebGLRenderer({canvas:c3,antialias:true,alpha:true});R.setPixelRatio(2);R.setSize(420,480,false);scene=new THREE.Scene();cam=new THREE.PerspectiveCamera(45,420/480,.1,100);const l=new THREE.DirectionalLight(0xffffff,.8);l.position.set(4,9,5);scene.add(l,new THREE.AmbientLight(0xffffff,.55))}}catch(e){return log('A 3D nem indítható ezen az eszközön.')}on3=!on3;c3.style.display=on3?'block':'none';cv.style.display=on3?'none':'block';b3.textContent=on3?'2D szerkesztés':'3D nézet'};
+c3.onpointermove=e=>{if(last){th-=(e.clientX-last[0])*.01;ph=Math.max(.15,Math.min(1.45,ph+(e.clientY-last[1])*.01))}last=[e.clientX,e.clientY]};
+c3.onpointerdown=e=>last=[e.clientX,e.clientY];c3.onpointerup=c3.onpointercancel=()=>last=null;
+c3.onwheel=e=>{e.preventDefault();dist=Math.max(6,Math.min(18,dist+e.deltaY*.01))};
+function mesh(G,geo,col,x=0,y=0,z=0){const m=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:col,roughness:.45}));m.position.set(x,y,z);G.add(m);return m}
+const bx=(w,h,d)=>new THREE.BoxGeometry(w,h,d),cy=(r,h)=>new THREE.CylinderGeometry(r,r,h,20);
+function build(){if(grp){scene.remove(grp);grp.traverse(o=>{o.geometry?.dispose();o.material?.dispose()})}grp=new THREE.Group();scene.add(grp);
+ for(let n=0;n<COLS*ROWS;n++){const x=n%COLS-(COLS-1)/2,z=(n/COLS|0)-(ROWS-1)/2;if(!tiles.size||tiles.has(n)){mesh(grp,bx(1,.25,1),pcb?'#0e6b3c':'#e9e7df',x,-.13,z);mesh(grp,bx(.12,.02,.12),'#333',x,0,z)}}
+ for(const p of parts){const[x,y]=xy(p.a),[X,Y]=xy(p.b),o=new THREE.Group(),k=p.k;o.position.set((x+X)/2/S-COLS/2,0,(y+Y)/2/S-ROWS/2);o.rotation.y=-Math.atan2(Y-y,X-x);grp.add(o);
+  const lead=(col,h)=>mesh(o,new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(new THREE.Vector3(-.5,0,0),new THREE.Vector3(0,h,0),new THREE.Vector3(.5,0,0)),16,.05,8),col);
+  p.m=null;
+  if(k=='wire'){p.m=lead(p.dead?'#222':(pcb?'#d9a520':p.a%2?'#d8262f':'#2457c5'),pcb?0:.6);continue}
+  lead('#bbb',.3);
+  real(o,p)}}
+const ball=r=>new THREE.SphereGeometry(r,20,14),ring=(r,t)=>new THREE.TorusGeometry(r,t,8,24);
+function label(o,text,w,h,y,bg,fg){const c=document.createElement('canvas');c.width=256;c.height=256*h/w;const x=c.getContext('2d');x.fillStyle=bg;x.fillRect(0,0,c.width,c.height);x.fillStyle=fg;x.font='bold '+Math.min(c.height*.6,320/text.length+20)+'px monospace';x.textAlign='center';x.textBaseline='middle';x.fillText(text,128,c.height/2);const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c)}));m.position.y=y;m.rotation.x=-1.571;o.add(m);return m}
+function real(o,p){const k=p.k,M=(geo,col,x,y,z,metal)=>{const m=mesh(o,geo,col,x,y,z);if(metal){m.material.metalness=.7;m.material.roughness=.3}return m},glass=m=>{m.material.transparent=true;m.material.opacity=.35;return m},lay=m=>(m.rotation.z=1.571,m),dead=p.dead;
+ if(k=='led'){const c=dead?'#333':LC[p.v];p.m=M(cy(.17,.28),c,0,.42);M(ball(.17),c,0,.56).material=p.m.material;M(cy(.2,.05),c,0,.28).material=p.m.material}
+ else if(k=='lamp'){M(cy(.17,.25),'#c9c9c9',0,.25,0,1);M(ring(.17,.02),'#888',0,.25,0,1).rotation.x=1.571;p.m=M(ring(.1,.018),dead?'#222':'#c8a060',0,.66);glass(M(ball(.3),'#dff4ff',0,.66))}
+ else if(k=='res'){lay(M(cy(.12,.56),'#d9b98a',0,.16));['#7a4019','#111','#d22','#c9a227'].forEach((c,i)=>lay(M(cy(.125,.045),c,-.18+i*.11,.16)))}
+ else if(k=='cap'){M(cy(.24,.6),dead?'#222':'#27447a',0,.4);M(cy(.22,.02),'#ccc',0,.71,0,1);M(bx(.1,.58,.02),'#dde',0,.4,.235)}
+ else if(k=='bat'||k=='ac'){M(bx(.9,.55,.65),'#cfd3d8',0,.3);label(o,p.v+(k=='ac'?' V~':'.0 V'),.6,.25,.59,'#1a0505','#ff4438');M(cy(.07,.12),'#d22',.25,.62,.2,1);M(cy(.07,.12),'#111',-.25,.62,.2,1)}
+ else if(k=='am'||k=='vm'){M(bx(.7,.3,.6),'#f2c230',0,.2);label(o,k=='am'?'A':'V',.55,.4,.36,'#b9d8b0','#122')}
+ else if(k=='chip'||k=='gate'){M(bx(.75,.18,.45),'#17181b',0,.28);for(let i=-.27;i<.3;i+=.18)for(const z of[-.26,.26])M(bx(.06,.22,.06),'#ddd',i,.17,z,1);label(o,k=='chip'?'CHIP':p.v,.6,.3,.38,'#17181b','#ddd');if(k=='chip')p.m=M(ball(.05),'#285',.3,.4,-.14)}
+ else if(k=='sw'){M(bx(.6,.2,.4),'#59636e',0,.16);const s=p.open?.6:-.6,l=M(cy(.05,.45),'#eee',-Math.sin(s)*.2,.45,0,1);l.rotation.z=s;M(ball(.08),p.open?'#d33':'#3b5',-Math.sin(s)*.4,.26+Math.cos(s)*.38)}
+ else if(k=='btn'){M(bx(.6,.2,.6),'#333b45',0,.15);M(cy(.2,.18),'#e02c3c',0,p.down?.26:.33)}
+ else if(k=='mot'){lay(M(cy(.25,.55),'#aab2bb',0,.32,0,1));M(cy(.04,.3),'#777',0,.65,0,1);const f=new THREE.Group();f.position.y=.8;o.add(f);for(let i=0;i<3;i++){const g2=new THREE.Group();g2.rotation.y=i*2.09;f.add(g2);mesh(g2,bx(.4,.03,.15),'#2fa8e8',.22).rotation.x=.4}p.spin=f}
+ else if(k=='pot'){M(cy(.28,.25),'#2457c5',0,.2);M(cy(.12,.3),'#ddd',0,.45,0,1);M(bx(.04,.02,.11),'#111',0,.61,-.05)}
+ else if(k=='coil'||k=='mag'){lay(M(cy(.08,.75),'#888',0,.28,0,1));for(let i=-.24;i<=.25;i+=.08)M(ring(.17,.035),'#c4722f',i,.28,0,1).rotation.y=1.571}
+ else if(k=='hot'){for(let i=-.24;i<=.25;i+=.12){const m=M(ring(.13,.025),'#999',i,.3,0,1);m.rotation.y=1.571;if(p.m)m.material=p.m.material;else p.m=m}}
+ else if(k=='fuse'){glass(lay(M(cy(.13,.5),'#cef',0,.25)));for(const x of[-.3,.3])lay(M(cy(.14,.12),'#ccc',x,.25,0,1));if(!dead)M(bx(.55,.02,.02),'#eee',0,.25,0,1)}
+ else if(k=='dio'||k=='zen'){const s=p.f?-1:1;lay(M(cy(.13,.5),k=='zen'?'#c2562b':'#1b1b1b',0,.16));lay(M(cy(.135,.08),k=='zen'?'#111':'#ddd',.15*s,.16))}
+ else if(k=='buz'){M(cy(.3,.3),'#161616',0,.25);M(cy(.07,.02),'#000',0,.41)}
+ else if(k=='sol'){const g2=new THREE.Group();g2.rotation.x=.35;g2.position.y=.35;o.add(g2);mesh(g2,bx(.95,.06,.7),'#ccd');for(let i=-.3;i<.4;i+=.3)for(const z of[-.16,.16])mesh(g2,bx(.27,.02,.3),'#14306e',i,.04,z)}
+ else if(k=='ldr'){M(cy(.2,.1),'#e8d9a0',0,.4);for(const z of[-.07,0,.07])M(bx(.26,.02,.03),'#b4461f',0,.46,z)}
+ else if(k=='disp'){M(bx(.95,.12,.95),'#111',0,.25);label(o,'64×64',.8,.8,.32,'#021','#3f6')}
+ else if(k=='joy'){M(bx(.7,.2,.7),'#333b45',0,.2);M(cy(.06,.35),'#999',0,.45,0,1);M(ball(.17),'#111',0,.66)}
+ else if(k=='pro'||k=='mem'||k=='draw'){M(bx(.8,.14,.7),k=='pro'?'#5b21b6':'#0e7490',0,.25);label(o,k=='pro'?'PRO':k=='draw'?'RAJZ':'MEM',.5,.3,.33,'#111','#fff')}
+ else if(k=='kbd'){M(bx(.95,.14,.55),'#222',0,.22);for(let i=-.36;i<.4;i+=.12)for(const z of[-.15,0,.15])M(bx(.09,.06,.1),'#ddd',i,.32,z)}
+ else if(k=='chg'){M(bx(1.8,.3,.75),'#444c58',0,.25);for(const x of[-.45,.45])M(bx(.7,.06,.4),'#111',x,.41,0)}
+ else if(k=='blk'){M(bx(.6,.25,.45),'#5b3a8c',0,.22);p.m=M(ball(.09),'#853',0,.4)}
+ else{for(const x of[-.14,.14])M(ball(.11),'#ccd',x,.35,0,1)}}
+function view3(){const s=JSON.stringify([parts.map(p=>[p.a,p.b,p.k,p.v,p.dead,p.open,p.down,p.f]),[...tiles]]);if(s!=sig){sig=s;build()}
+ for(const p of parts)if(p.spin)p.spin.rotation.y=p.ang;
+ for(const p of parts)if(p.m){const e=p.k=='blk'?+(time%1<.5):p.k=='wire'?p.heat||0:p.k=='chip'?+!!p.out:p.dead?0:p.k=='led'?Math.min(1,Math.abs(p.i)*60):Math.min(1,Math.sqrt(p.pw));p.m.material.emissive.set(p.k=='led'?LC[p.v]:p.k=='chip'?'#3f6':p.k=='wire'?'#ff6a00':'#ffd75e');p.m.material.emissiveIntensity=e}
+ cam.position.set(dist*Math.cos(ph)*Math.sin(th),dist*Math.sin(ph),dist*Math.cos(ph)*Math.cos(th));cam.lookAt(0,0,0);R.render(scene,cam)}
+$('info').insertAdjacentHTML('beforebegin','<style>textarea{width:100%;font:13px monospace;background:var(--board);color:var(--ink);margin:4px 0}</style>');
+$('info').insertAdjacentHTML('beforebegin','<div id="con" hidden><canvas id="scr" width="320" height="320" aria-label="64x64 kijelző"></canvas><div class="tools" style="margin-top:8px;touch-action:none;user-select:none;-webkit-user-select:none"><div id="pad"><button data-d="u" style="grid-area:1/2"><i>▲</i></button><button data-d="l" style="grid-area:2/1"><i style="transform:rotate(-90deg)">▲</i></button><button data-d="r" style="grid-area:2/3"><i style="transform:rotate(90deg)">▲</i></button><button data-d="d" style="grid-area:3/2"><i style="transform:rotate(180deg)">▲</i></button></div><style>#pad{display:grid;grid-template-columns:repeat(3,56px);grid-auto-rows:52px;gap:4px;margin-right:auto}#pad i{display:block;font-style:normal;font-size:20px}</style><button data-d="a">A</button><button data-d="b">B</button><button id="gs">Játék mentése</button><button id="gl">Betöltés</button></div></div>');
+$('info').after($('con'));
+const keys=[];let typed='',hideKb=false,last2=performance.now(),html='';
+const CH=document.createElement('div'),KB=document.createElement('div');$('info').after(CH,KB);
+KB.hidden=true;KB.style.userSelect=KB.style.webkitUserSelect='none';
+KB.innerHTML='<button id="kh"></button><div id="kk"><div id="kt" style="min-height:22px;word-break:break-all"></div></div>';
+function press(k){keys.push(k);if(keys.length>20)keys.shift();if(k=='Backspace')typed=typed.slice(0,-1);else typed=(typed+(k=='Enter'?'\n':k)).slice(-200);$('kt').textContent=typed}
+for(const row of['1234567890','qwertzuiopőú','asdfghjkléáű','íyxcvbnmöüó',null]){const d=document.createElement('div');d.style.cssText='display:flex;gap:2px;margin-top:3px';
+ for(const k of row?[...row]:['Szóköz','Backspace','Enter']){const b=document.createElement('button');b.textContent=k=='Backspace'?'⌫':k;b.style.cssText='flex:1;padding:9px 0;min-width:0;touch-action:manipulation';b.onpointerdown=()=>press(k=='Szóköz'?' ':k);d.append(b)}$('kk').append(d)}
+const kbLabel=()=>$('kh').textContent=hideKb?'Billentyűzet mutatása':'Billentyűzet elrejtése';kbLabel();
+$('kh').onclick=()=>{hideKb=!hideKb;$('kk').hidden=hideKb;kbLabel()};
+addEventListener('keydown',e=>{if(KB.hidden||/TEXTAREA|SELECT|INPUT/.test(e.target.tagName))return;if(e.key.length==1||e.key=='Backspace'||e.key=='Enter'){e.preventDefault();press(e.key)}});
+function extra(){KB.hidden=!parts.some(p=>p.k=='kbd');
+ const now=performance.now(),dt=Math.min(.2,(now-last2)/1000);last2=now;
+ const c=parts.find(p=>p.k=='chg'&&!p.dead),bats=parts.filter(p=>p.k=='bat');
+ if(!c){bats.forEach(b=>b.slot=0);if(html){CH.innerHTML=html=''}return}
+ const on=Math.abs(c.u)>.5;let h='<b>Akkutöltő</b> '+(on?'(áram alatt)':'(nincs áram)');
+ for(const n of[1,2]){const b=bats.find(b=>b.slot==n);if(b&&on)b.q=Math.min(1,(b.q??1)+dt/8.9372);
+  h+=`<div class="tools">${n}. hely: ${b?Math.floor((b.q??1)*100)+'%'+(b.q>=1||b.q==null?' – kész':''):'üres'} <button data-slot="${n}">${b?'Kivesz':'Akku betesz'}</button></div>`}
+ if(h!=html)CH.innerHTML=html=h}
+CH.onpointerdown=e=>{const n=+e.target.dataset?.slot;if(!n)return;const bats=parts.filter(p=>p.k=='bat'),b=bats.find(b=>b.slot==n);if(b)b.slot=0;else{const f=bats.filter(b=>!b.slot).sort((a,b)=>(a.q??1)-(b.q??1))[0];if(f)f.slot=n;else log('Nincs szabad akku a táblán. Tegyél le egy Elem / akku alkatrészt.')}};
+const held={},sc=$('scr').getContext('2d');let gs={},pro;
+for(const b of document.querySelectorAll('[data-d]')){b.onpointerdown=()=>held[b.dataset.d]=1;b.onpointerup=b.onpointerleave=b.onpointercancel=()=>held[b.dataset.d]=0}
+function game(){const has=k=>parts.some(p=>p.k==k&&!p.dead&&Math.abs(p.u)>.5),d=parts.some(p=>p.k=='disp');$('con').hidden=!d;if(!d)return;
+ for(const b of document.querySelectorAll('[data-d]'))b.hidden='ab'.includes(b.dataset.d)?!parts.some(p=>p.k=='btn'):!parts.some(p=>p.k=='joy');
+ $('gs').hidden=$('gl').hidden=!has('mem');sc.fillStyle='#04110a';sc.fillRect(0,0,320,320);
+ const dr=parts.filter(p=>p.k=='pro'||p.k=='draw'),live=p=>!p.dead&&Math.abs(p.u)>.5,c=dr.includes(pick)?(live(pick)?pick:null):dr.find(live);
+ dc=c&&c.k=='draw'?c:null;$('bar').hidden=!dc;
+ if(!c||!has('disp')){sc.fillStyle='#4a7';sc.font='16px monospace';sc.textAlign='center';sc.fillText('Áram + Chip Pro kell',160,160);return}
+ if(dc){const o=pixels(dc);for(const k in o){const[x,y]=k.split(',');sc.fillStyle=o[k];sc.fillRect(x*5,y*5,5,5)}return}
+ if(pro!==c.v){pro=c.v;gs={};try{c.run=Function('px','inp','t','s',c.v)}catch(e){log('Chip Pro kódhiba: '+e.message)}}else if(!c.run)try{c.run=Function('px','inp','t','s',c.v)}catch(e){}
+ const px=(x,y,col)=>{if(x>=0&&y>=0&&x<64&&y<64){sc.fillStyle=col||'#3f6';sc.fillRect((x|0)*5,(y|0)*5,4,4)}},on=k=>has('joy')&&held[k]?1:0;
+ try{c.run?.(px,{x:on('r')-on('l'),y:on('d')-on('u'),a:!!held.a||parts.some(p=>p.k=='btn'&&p.down),b:!!held.b,key:keys.shift()||'',text:typed},time,gs)}catch(e){if(c.bad!==c.v){c.bad=c.v;log('Chip Pro hiba: '+e.message)}}}
+$('gs').onclick=()=>{try{localStorage.setItem('akor_game',JSON.stringify(gs));log('Játék elmentve')}catch(e){log('Nem sikerült menteni.')}};
+$('gl').onclick=()=>{try{const d=localStorage.getItem('akor_game');if(d){gs=JSON.parse(d);log('Játék betöltve')}else log('Nincs mentés.')}catch(e){log('Nem sikerült betölteni.')}};
+const mb=document.createElement('button');mb.textContent='Nyomtatott áramkör mód';$('tools').before(mb);
+mb.onclick=()=>{save();pcb=!pcb;[S,COLS,ROWS]=pcb?[35,12,15]:[60,7,9];parts=[];sel=null;sig=null;dist=pcb?17:11;cv.style.background=pcb?'#0b5d34':'';load();tiles=new Set();try{tiles=new Set(JSON.parse(localStorage.getItem('akor_b'+(pcb?'_pcb':'')))||[])}catch(e){}mb.textContent=pcb?'Vissza a próbatáblára':'Nyomtatott áramkör mód';ui()};
+cv.addEventListener('pointermove',e=>{if(!pcb||tool!='wire'||!e.buttons)return;const r=cv.getBoundingClientRect(),X=(e.clientX-r.left)*420/r.width/S-.5,Y=(e.clientY-r.top)*540/r.height/S-.5,h=Math.abs(X%1-.5)<Math.abs(Y%1-.5),x=h?Math.floor(X):Math.round(X),y=h?Math.round(Y):Math.floor(Y);if(x<0||y<0||x>(h?COLS-2:COLS-1)||y>(h?ROWS-1:ROWS-2))return;const a=node(x,y),b=a+(h?1:COLS);if(!parts.some(p=>p.a==a&&p.b==b)){parts.push(make('wire',a,b));save()}});
+$('tools').addEventListener('click',()=>{if(pcb&&tool=='wire')cv.style.touchAction='none'});
+const go=d=>{if(!H[hi+d])return;hi+=d;parts=H[hi].l.map(([p,a,b,v,f,open])=>Object.assign(p,{a,b,v,f,open}));sel=null;save();ui()};
+for(const[t,d,name]of[['↶',-1,'Visszavonás'],['↷',1,'Újra']]){const u=document.createElement('button');u.textContent=t;u.title=name;u.setAttribute('aria-label',name);u.onclick=()=>go(d);$('demo').before(u)}
+function near(e){const r=cv.getBoundingClientRect(),px=(e.clientX-r.left)*420/r.width,py=(e.clientY-r.top)*540/r.height;let best,bd=S*.47;
+ for(let n=0;n<COLS*ROWS;n++)for(const[m,ok]of[[n+1,n%COLS<COLS-1],[n+COLS,n+COLS<COLS*ROWS]])if(ok){const[x,y]=xy(n),[X,Y]=xy(m),d=Math.hypot(px-(x+X)/2,py-(y+Y)/2);if(d<bd){bd=d;best=[n,m]}}return best}
+function at(q){return q&&parts.find(p=>{const m=(p.a+p.b)/2;return p.a==q[0]&&p.b==q[1]||p.k=='chg'&&(p.a==q[0]&&m==q[1]||m==q[0]&&p.b==q[1])})}
+function fit(k,q,self){const free=e=>{const o=at(e);return!o||o==self};if(k!='chg')return free(q)?q:null;const d=q[1]-q[0];let a=q[0];if(d==1?a%COLS>COLS-3:a+2*d>=COLS*ROWS)a-=d;return free([a,a+d])&&free([a+d,a+2*d])?[a,a+2*d]:null}
+let held2=null,from;
+const click2=cv.onclick;cv.onclick=e=>{if(tool!='move')click2(e)};
+cv.addEventListener('pointerdown',e=>{if(tool!='move')return;held2=at(near(e))||null;from=held2&&[held2.a,held2.b];sel=held2;if(held2)cv.setPointerCapture(e.pointerId);ui()});
+cv.addEventListener('pointermove',e=>{if(!held2||!e.buttons)return;const q=near(e),n=q&&fit(held2.k,q,held2);if(n)[held2.a,held2.b]=n});
+for(const t of['pointerup','pointercancel'])cv.addEventListener(t,e=>{if(held2){const o=at(near(e));if(held2.k=='bat'&&o&&o.k=='chg'){const n=[1,2].find(n=>!parts.some(p=>p.slot==n));[held2.a,held2.b]=from;if(n){held2.slot=n;log('Akku a töltőben ('+n+'. hely)')}else log('A töltő tele van.');sel=null;ui()}held2=null;save()}});
+const base=$('tools').querySelector('details');base.querySelector('summary').hidden=true;base.style.marginTop='8px';cv.after(base);
+base.addEventListener('click',()=>$('tools').dispatchEvent(new Event('click')));ui();
+$('tools').addEventListener('click',()=>{if(tool=='move')cv.style.touchAction='none'});
+mb.addEventListener('click',()=>{H=[];hi=-1;save()});
+function desc(k){return{draw:'Ujjal rajzolhatsz a kijelzőre.',wire:'Összeköti az alkatrészeket.',move:'Húzd arrébb az alkatrészeket.',board:'Alaplapot rajzol.',bat:'Egyenáramú áramforrás, lemerül.',ac:'Váltóáramú forrás.',sol:'Kis, 6 V-os napelem.',res:'Korlátozza az áramot.',pot:'Állítható ellenállás.',cap:'Töltést tárol, 25 V felett felrobban.',coil:'Lassítja az áram változását.',dio:'Csak egy irányba enged.',zen:'Visszafelé 5,1 V felett vezet.',ldr:'Fényben jobban vezet.',fuse:'Túl nagy áramnál kiolvad.',lamp:'Világít.',led:'Színes fényt ad, egy irányban.',hot:'Felizzik és melegedést mutat.',buz:'Hangot ad.',mot:'Forog.',mag:'Mágneses teret kelt.',gap:'Nagy feszültségnél szikrázik.',sw:'Koppintásra nyit vagy zár.',btn:'Lenyomva vezet.',blk:'Másodpercenként ki-be kapcsol.',gate:'Logikai műveletet végez.',chip:'Programozható kapcsoló.',pro:'A kijelzőt vezérli.',disp:'64×64 képpontos kijelző.',joy:'Irányítás a játékokhoz.',mem:'Játék mentése és betöltése.',kbd:'QWERTZ billentyűzet.',chg:'Két akkut tölt.',am:'Áramot mér.',vm:'Feszültséget mér.'}[k]}
+const PRE={chip:{
+'Mindig be':function(a,b,t,s){return true},
+'Villogás':function(a,b,t,s){return t%1<.5},
+'Gyors villogás':function(a,b,t,s){return t%.2<.1},
+'Kikapcsol 3 mp után':function(a,b,t,s){s.t??=t;return t-s.t<3},
+'Bekapcsol 3 mp után':function(a,b,t,s){s.t??=t;return t-s.t>3},
+'S.O.S. jel':function(a,b,t,s){return '101010001110111011100010101000000'[Math.floor(t*5)%33]=='1'},
+'Lassú villogás':function(a,b,t,s){return t%3<1.5},
+'Szívdobbanás':function(a,b,t,s){const x=t%1.2;return x<.1||x>.25&&x<.35},
+'Stroboszkóp':function(a,b,t,s){return t%.15<.03},
+'Ritka villanás':function(a,b,t,s){return t%4<.1},
+'Fél fényerő':function(a,b,t,s){return t%.016<.008},
+'Kikapcsol 10 mp után':function(a,b,t,s){s.t??=t;return t-s.t<10},
+'Pislákoló gyertya':function(a,b,t,s){if(t>(s.n||0)){s.n=t+.08;s.o=Math.random()<.75}return s.o},
+'Gyorsuló villogás':function(a,b,t,s){s.t??=t;const d=(t-s.t)%8;return Math.sin(d*d*2)>0},
+'3 mp be, 1 mp ki':function(a,b,t,s){return t%4<3},
+'Véletlen':function(a,b,t,s){if(t>(s.n||0)){s.n=t+.5+Math.random();s.o=!s.o}return s.o}},
+pro:{
+'Aknakereső':function(px,inp,t,s){const N=8,D=['010110010010111','111001111100111','111001111001111','101101111001001','111100111001111','111100111101111','111001001001001','111101111101111'];if(!s.m){s.m=Array(64).fill(0);for(let i=0;i<9;){const r=Math.floor(Math.random()*64);if(!s.m[r]){s.m[r]=1;i++}}s.o=Array(64).fill(0);s.x=s.y=0;s.end=0}const k=[inp.x,inp.y,inp.a,inp.b].join(),hit=k!=s.k;s.k=k;const near=i=>[...Array(64).keys()].filter(j=>j!=i&&Math.abs(j%N-i%N)<2&&Math.abs((j>>3)-(i>>3))<2),cnt=i=>near(i).filter(j=>s.m[j]).length;if(hit){s.x=(s.x+inp.x+N)%N;s.y=(s.y+inp.y+N)%N;const c=s.y*N+s.x;if(s.end){if(inp.a)s.m=null}else if(inp.b&&s.o[c]!=1)s.o[c]=s.o[c]?0:2;else if(inp.a&&!s.o[c]){const q=[c];while(q.length){const i=q.pop();if(s.o[i]==1)continue;s.o[i]=1;if(!s.m[i]&&!cnt(i))q.push(...near(i))}if(s.m[c])s.end=2;else if(s.o.filter(v=>v==1).length==55)s.end=1}}if(!s.m)return;for(let i=0;i<64;i++){const X=i%N*8,Y=(i>>3)*8,o=s.o[i]==1,bomb=s.m[i]&&(o||s.end==2),col=bomb?'red':o?'#123':s.o[i]==2?'orange':s.end==1?'lime':'#567';for(let a=0;a<7;a++)for(let b=0;b<7;b++)px(X+a,Y+b,col);const n=o&&!bomb?cnt(i):0;if(n)for(let p=0;p<15;p++)if(D[n-1][p]=='1')px(X+2+p%3,Y+1+Math.floor(p/3),'white')}for(let a=0;a<8;a++){const X=s.x*8,Y=s.y*8;px(X+a,Y,'yellow');px(X+a,Y+7,'yellow');px(X,Y+a,'yellow');px(X+7,Y+a,'yellow')}},
+'Falbontó':function(px,inp,t,s){if(!s.w||!s.w.some(v=>v)){s.w=Array(40).fill(1);s.p=26;s.x=32;s.y=40;s.dx=1;s.dy=-1}s.p=Math.max(0,Math.min(52,s.p+inp.x*2));s.x+=s.dx;s.y+=s.dy;if(s.x<=0||s.x>=63)s.dx*=-1;if(s.y<=0)s.dy=1;const i=Math.floor((s.y-4)/4)*8+Math.floor(s.x/8);if(s.y>=4&&s.y<24&&s.w[i]){s.w[i]=0;s.dy*=-1}if(s.y>=60){if(s.x>=s.p-1&&s.x<=s.p+12)s.dy=-1;else s.w=null}s.w&&s.w.forEach((v,j)=>{if(v)for(let a=0;a<7;a++)for(let b=0;b<3;b++)px(j%8*8+a,4+(j>>3)*4+b,'hsl('+(j>>3)*60+',90%,55%)')});for(let a=0;a<12;a++)px(s.p+a,61,'cyan');px(s.x,s.y,'white')},
+'Repülő madár (A)':function(px,inp,t,s){s.y??=30;s.v??=0;s.o??=64;s.g??=20;if(inp.a&&!s.h)s.v=-2;s.h=inp.a;s.v+=.18;s.y+=s.v;if(--s.o<-6){s.o=64;s.g=8+Math.floor(Math.random()*30)}if(s.y>62||s.y<0||s.o<14&&s.o>4&&(s.y<s.g||s.y>s.g+20)){s.y=30;s.v=0;s.o=64}for(let y=0;y<64;y++)if(y<s.g||y>s.g+20)for(let a=0;a<6;a++)px(s.o+a,y,'lime');for(let a=0;a<4;a++)px(10+a%2,s.y+(a>>1),'yellow')},
+'Szivárvány':function(px,inp,t,s){for(let y=0;y<64;y+=2)for(let x=0;x<64;x+=2)px(x,y,'hsl('+((x+y)*4+t*90)%360+',90%,55%)')},
+'Csillagos ég':function(px,inp,t,s){for(let i=1;i<80;i++)px((i*37+Math.floor(t*(1+i%3)*6))%64,i*23%64,i%3?'gray':'white')},
+'Eső':function(px,inp,t,s){for(let i=0;i<64;i+=3){const y=Math.floor(t*30+i*17)%64;for(let j=0;j<4;j++)px(i,y-j,'deepskyblue')}},
+'Tűz':function(px,inp,t,s){for(let x=0;x<64;x++){const h=10+Math.random()*18;for(let j=0;j<h;j++)px(x,63-j,j<6?'yellow':j<14?'orange':'red')}},
+'Pattogó labdák':function(px,inp,t,s){const f=v=>Math.abs(v%124-62);for(let i=1;i<7;i++){const x=Math.floor(f(t*(9+i*5)+i*11)),y=Math.floor(f(t*(31-i*3)+i*29));for(let k=0;k<4;k++)px(x+k%2,y+(k>>1),'hsl('+i*55+',90%,60%)')}},
+'Dobogó szív':function(px,inp,t,s){const r=t%1<.2?24:20;for(let y=0;y<64;y++)for(let x=0;x<64;x++){const u=(x-32)/r,v=(34-y)/r,q=u*u+v*v-1;if(q*q*q<u*u*v*v*v)px(x,y,'red')}},
+'Hullám':function(px,inp,t,s){for(let x=0;x<64;x++){px(x,32+Math.sin(x/8+t*4)*18,'lime');px(x,32+Math.cos(x/5-t*3)*10,'cyan')}},
+'Dobókocka (A)':function(px,inp,t,s){s.v??=1;if(inp.a)s.v=1+Math.floor(Math.random()*6);const P=[[],[4],[0,8],[0,4,8],[0,2,6,8],[0,2,4,6,8],[0,2,3,5,6,8]][s.v];for(const i of P)for(let y=0;y<9;y++)for(let x=0;x<9;x++)px(12+i%3*16+x,12+Math.floor(i/3)*16+y,'white')},
+'Kitérő játék':function(px,inp,t,s){s.x??=32;s.r??=[];s.n=(s.n||0)+1;s.x=Math.max(0,Math.min(61,s.x+inp.x*2));if(s.n%8==0)s.r.push([Math.floor(Math.random()*62),0]);for(const r of s.r){r[1]++;if(r[1]>57&&Math.abs(r[0]-s.x)<3){s.r=[];s.n=0;break}}s.r=s.r.filter(r=>r[1]<64);for(const r of s.r){px(r[0],r[1],'red');px(r[0]+1,r[1],'red')}for(let i=0;i<3;i++){px(s.x+i,60,'lime');px(s.x+1,59,'lime')}for(let i=0;i<s.n/60&&i<64;i++)px(i,0,'gold')},
+'Reakcióteszt (A)':function(px,inp,t,s){s.w??=60+Math.floor(Math.random()*90);s.n=(s.n||0)+1;const go=s.n>s.w;if(inp.a&&!s.h){s.r=go?Math.min(63,s.n-s.w):0;s.n=0;s.w=60+Math.floor(Math.random()*90)}s.h=inp.a;for(let y=16;y<40;y++)for(let x=20;x<44;x++)px(x,y,go?'lime':'darkred');for(let i=0;i<(s.r||0);i++)for(let y=50;y<54;y++)px(i,y,'gold')},
+'Kígyó':function(px,inp,t,s){s.b??=[[32,32]];s.d??=[1,0];s.f??=[48,32];s.l??=5;if(inp.x&&!s.d[0])s.d=[inp.x,0];else if(inp.y&&!s.d[1])s.d=[0,inp.y];s.n=(s.n||0)+1;if(s.n%3==0){const h=[(s.b[0][0]+s.d[0]*2+64)%64,(s.b[0][1]+s.d[1]*2+64)%64];if(s.b.some(q=>q[0]==h[0]&&q[1]==h[1])){s.b=[];s.l=5}s.b.unshift(h);if(h[0]==s.f[0]&&h[1]==s.f[1]){s.l+=3;s.f=[Math.floor(Math.random()*32)*2,Math.floor(Math.random()*32)*2]}s.b.length=Math.min(s.b.length,s.l)}const sq=(q,c)=>{for(let i=0;i<4;i++)px(q[0]+i%2,q[1]+(i>>1),c)};s.b.forEach(q=>sq(q,'lime'));sq(s.f,'red')},
+'Labdaütő':function(px,inp,t,s){s.p??=26;s.x??=32;s.y??=10;s.dx??=1;s.dy??=1;s.pt??=0;s.p=Math.max(0,Math.min(52,s.p+inp.x*2));s.x+=s.dx;s.y+=s.dy;if(s.x<=0||s.x>=63)s.dx*=-1;if(s.y<=0)s.dy=1;if(s.y>=60){if(s.x>=s.p-1&&s.x<=s.p+12){s.dy=-1;s.pt++}else{s.y=10;s.pt=0}}for(let i=0;i<12;i++)px(s.p+i,61,'cyan');px(s.x,s.y,'white');for(let i=0;i<s.pt;i++)px(i*2,1,'gold')},
+'Rajzoló':function(px,inp,t,s){s.x??=32;s.y??=32;s.q??={};s.x=(s.x+inp.x+64)%64;s.y=(s.y+inp.y+64)%64;if(inp.a)s.q[s.x+','+s.y]=1;if(inp.b)s.q={};for(const k in s.q){const[x,y]=k.split(',');px(+x,+y,'lime')}if(t%.4<.2)px(s.x,s.y,'white')},
+'Gépelés kiírása':function(px,inp,t,s){const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');x.font='10px monospace';const w=inp.text||'Írj!';for(let i=0;i<w.length&&i<60;i+=10)x.fillText(w.slice(i,i+10),1,10+i);const d=x.getImageData(0,0,64,64).data;for(let i=0;i<4096;i++)if(d[i*4+3]>100)px(i%64,i>>6,'lime')}}};
+const tip=document.createElement('div');tip.id='tip';tip.style.cssText='font-size:12px;line-height:1.4;min-height:34px;margin:4px 0';cv.before(tip);
+let dc=null,pick=null,menu='';
+function isChip(p){return p.k=='chip'||p.k=='pro'||p.k=='draw'}
+function pixels(c){if(c.src!==c.v){c.src=c.v;try{c.o=JSON.parse(c.v)||{}}catch(e){c.o={}}}return c.o}
+const bar=document.createElement('div');bar.id='bar';bar.className='tools';bar.innerHTML='<input type="color" id="col" value="#33ff66" aria-label="Ecset színe"><button id="wipe">Rajz törlése</button>';$('scr').after(bar);$('scr').style.touchAction='none';
+const keep=()=>{if(!dc)return;dc.v=JSON.stringify(pixels(dc));dc.src=dc.v;save()};
+$('wipe').onclick=()=>{if(dc){dc.v='{}';save()}};
+function paintAt(e){if(!dc||!e.buttons)return;const o=pixels(dc),r=$('scr').getBoundingClientRect(),x=Math.floor((e.clientX-r.left)*64/r.width),y=Math.floor((e.clientY-r.top)*64/r.height);for(const[a,b]of[[0,0],[1,0],[0,1],[1,1]])if(x+a>=0&&y+b>=0&&x+a<64&&y+b<64)o[(x+a)+','+(y+b)]=$('col').value}
+$('scr').onpointerdown=$('scr').onpointermove=paintAt;$('scr').onpointerup=keep;
+const CM=document.createElement('select');CM.setAttribute('aria-label','Chip választása');CM.style.marginTop='8px';CM.hidden=true;$('info').before(CM);
+CM.onchange=()=>{const p=parts.filter(isChip)[+CM.value];if(!p)return;if(p.k!='chip')pick=p;sel=p;ui()};
+setInterval(()=>{const l=parts.filter(isChip),h=l.map((p,i)=>'<option value="'+i+'">Chip '+(i+1)+' – '+T[p.k][0]+'</option>').join('');CM.hidden=l.length<2;if(h!=menu)CM.innerHTML=menu=h;const i=l.indexOf(sel&&isChip(sel)?sel:pick);if(i>=0&&document.activeElement!=CM)CM.value=i},300);
+if(!load())demo();save();ui();loop();
+</script>
+</body>
+</html>
